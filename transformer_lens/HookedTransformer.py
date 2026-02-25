@@ -950,6 +950,10 @@ class HookedTransformer(HookedRootModule):
                 ), f"Invalid tokens input to to_str_tokens, has shape: {tokens.shape}"
             else:
                 raise ValueError(f"Invalid input type to to_str_tokens: {type(input)}")
+            if isinstance(tokens, torch.Tensor) and tokens.dim() == 1:
+                tokens = tokens.unsqueeze(-1)
+            elif isinstance(tokens, np.ndarray) and tokens.ndim == 1:
+                tokens = np.expand_dims(tokens, axis=-1)
             str_tokens = self.tokenizer.batch_decode(tokens, clean_up_tokenization_spaces=False)
             return str_tokens
 

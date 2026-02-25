@@ -146,6 +146,7 @@ def determine_architecture_from_hf_config(hf_config):
             "qwen": "QwenForCausalLM",
             "qwen2": "Qwen2ForCausalLM",
             "qwen3": "Qwen3ForCausalLM",
+            "gpt_oss": "GptOssForCausalLM",
             "t5": "T5ForConditionalGeneration",
         }
         if model_type in model_type_mappings:
@@ -202,6 +203,7 @@ def boot(
     dtype: torch.dtype = torch.float32,
     tokenizer: PreTrainedTokenizerBase | None = None,
     load_weights: bool = True,
+    trust_remote_code: bool = False,
 ) -> TransformerBridge:
     """Boot a model from HuggingFace.
 
@@ -212,6 +214,7 @@ def boot(
         dtype: The dtype to use for the model.
         tokenizer: Optional pre-initialized tokenizer to use; if not provided one will be created.
         load_weights: If False, load model without weights (on meta device) for config inspection only.
+        trust_remote_code: If True, allow loading custom model code from the HuggingFace Hub.
 
     Returns:
         The bridge to the loaded model.
@@ -223,7 +226,9 @@ def boot(
             )
             model_name = official_name
             break
-    hf_config = AutoConfig.from_pretrained(model_name, output_attentions=True)
+    hf_config = AutoConfig.from_pretrained(
+        model_name, output_attentions=True, trust_remote_code=trust_remote_code
+    )
     if hf_config_overrides:
         hf_config.__dict__.update(hf_config_overrides)
     tl_config = map_default_transformer_lens_config(hf_config)
@@ -240,13 +245,17 @@ def boot(
     model_kwargs = {"config": hf_config, "torch_dtype": dtype}
     if hasattr(adapter.cfg, "attn_implementation") and adapter.cfg.attn_implementation is not None:
         model_kwargs["attn_implementation"] = adapter.cfg.attn_implementation
+    if trust_remote_code:
+        model_kwargs["trust_remote_code"] = True
     if not load_weights:
         with contextlib.redirect_stdout(None):
-            hf_model = model_class.from_config(hf_config)
+            hf_model = model_class.from_config(
+                hf_config, trust_remote_code=trust_remote_code
+            )
     else:
         hf_model = model_class.from_pretrained(model_name, **model_kwargs)
-        if device is not None:
-            hf_model = hf_model.to(device)
+    if device is not None:
+        hf_model = hf_model.to(device)
     tokenizer = tokenizer
     default_padding_side = getattr(adapter.cfg, "default_padding_side", None)
     use_fast = getattr(adapter.cfg, "use_fast", True)
@@ -260,6 +269,7 @@ def boot(
                 add_bos_token=True,
                 use_fast=use_fast,
                 token=huggingface_token if len(huggingface_token) > 0 else None,
+                trust_remote_code=trust_remote_code,
             ),
             default_padding_side=default_padding_side,
         )

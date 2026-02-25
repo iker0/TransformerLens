@@ -144,6 +144,7 @@ class TransformerBridge(nn.Module):
         dtype: torch.dtype = torch.float32,
         tokenizer: Optional[Any] = None,
         load_weights: bool = True,
+        trust_remote_code: bool = False,
     ) -> "TransformerBridge":
         """Boot a model from HuggingFace (alias for sources.transformers.boot).
 
@@ -154,6 +155,7 @@ class TransformerBridge(nn.Module):
             dtype: The dtype to use for the model.
             tokenizer: Optional pre-initialized tokenizer to use; if not provided one will be created.
             load_weights: If False, load model without weights (on meta device) for config inspection only.
+            trust_remote_code: If True, allow loading custom model code from the HuggingFace Hub.
 
         Returns:
             The bridge to the loaded model.
@@ -167,6 +169,7 @@ class TransformerBridge(nn.Module):
             dtype=dtype,
             tokenizer=tokenizer,
             load_weights=load_weights,
+            trust_remote_code=trust_remote_code,
         )
 
     @property
@@ -889,6 +892,8 @@ class TransformerBridge(nn.Module):
             tokens = torch.tensor(tokens_np)
         else:
             raise ValueError(f"Invalid input type to to_str_tokens: {type(input)}")
+        if isinstance(tokens, torch.Tensor) and tokens.dim() == 1:
+            tokens = tokens.unsqueeze(-1)
         str_tokens = self.tokenizer.batch_decode(tokens, clean_up_tokenization_spaces=False)
         return str_tokens
 
@@ -1070,13 +1075,26 @@ class TransformerBridge(nn.Module):
         """Stack the MLP output biases across all layers."""
         return torch.stack([block.mlp.b_out for block in self.blocks], dim=0)
 
+    def _expand_kv_weight(self, w: torch.Tensor) -> torch.Tensor:
+        """Expand a KV weight from n_kv_heads to n_heads via repeat_interleave.
+
+        For standard MHA (n_kv_heads == n_heads), this is a no-op.
+        """
+        n_kv = getattr(self.cfg, "n_key_value_heads", None)
+        if n_kv is None or n_kv == self.cfg.n_heads:
+            return w
+        repeats = self.cfg.n_heads // n_kv
+        # w has shape [... n_kv_heads, ...] where the head dim is dim=-3
+        # (for W_K/W_V: [layers, n_kv_heads, d_model, d_head])
+        return w.repeat_interleave(repeats, dim=-3)
+
     @property
     def QK(self):
-        return FactoredMatrix(self.W_Q, self.W_K.transpose(-2, -1))
+        return FactoredMatrix(self.W_Q, self._expand_kv_weight(self.W_K).transpose(-2, -1))
 
     @property
     def OV(self):
-        return FactoredMatrix(self.W_V, self.W_O)
+        return FactoredMatrix(self._expand_kv_weight(self.W_V), self.W_O)
 
     def named_parameters(
         self, prefix: str = "", recurse: bool = True, remove_duplicate: bool = True

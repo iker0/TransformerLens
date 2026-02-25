@@ -239,7 +239,34 @@ def test_gpt_oss_run_with_cache_with_random_weights():
     assert "blocks.0.mlp.hook_router_scores" in cache
     assert "blocks.1.mlp.hook_router_scores" in cache
 
-    # Router scores should have shape [seq_len, num_experts]
-    # GPT-OSS has 32 experts
+    # Router scores should have shape [batch, seq_len, num_experts_per_tok]
+    # GPT-OSS returns top-k router weights, not full logits over all experts
     router_scores_0 = cache["blocks.0.mlp.hook_router_scores"]
-    assert router_scores_0.shape == (5, 32)  # seq_len=5, num_experts=32
+    assert router_scores_0.shape == (1, 5, config.num_experts_per_tok)  # batch=1, seq_len=5
+
+
+def test_gpt_oss_boot_auto_detection():
+    """Test that boot_transformers() can auto-detect and load GPT-OSS via model_type mapping.
+
+    This exercises the full boot_transformers() path with load_weights=False to verify:
+    - model_type 'gpt_oss' maps to 'GptOssForCausalLM'
+    - trust_remote_code is passed through correctly
+    - The bridge is created end-to-end without downloading weights
+
+    Uses hf_config_overrides to create a tiny model that fits in memory.
+    """
+    bridge = TransformerBridge.boot_transformers(
+        "openai/gpt-oss-20b",
+        trust_remote_code=True,
+        load_weights=False,
+        hf_config_overrides={
+            "num_hidden_layers": 2,
+            "hidden_size": 128,
+            "intermediate_size": 256,
+            "num_attention_heads": 8,
+            "num_key_value_heads": 2,
+        },
+    )
+
+    assert bridge is not None
+    assert len(bridge.blocks) == 2

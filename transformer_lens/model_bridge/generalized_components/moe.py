@@ -2,6 +2,7 @@
 
 This module contains the bridge component for Mixture of Experts layers.
 """
+
 from __future__ import annotations
 
 from typing import Any, Dict, Optional
@@ -104,6 +105,16 @@ class MoEBridge(GeneralizedComponent):
             hidden_states = output[0]
             if len(output) > 1:
                 router_scores = output[1]
+                # Upstream MoE components often flatten batch*seq into one dim
+                # for router scores. Reshape to [batch, seq, num_experts] to
+                # keep a consistent batch dimension across all cached activations.
+                if (
+                    isinstance(router_scores, torch.Tensor)
+                    and router_scores.ndim == 2
+                    and hidden_states.ndim == 3
+                ):
+                    batch, seq = hidden_states.shape[:2]
+                    router_scores = router_scores.view(batch, seq, -1)
                 self.hook_router_scores(router_scores)
             hidden_states = self.hook_out(hidden_states)
             return (hidden_states,) + output[1:]

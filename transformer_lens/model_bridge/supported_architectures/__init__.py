@@ -84,6 +84,7 @@ __all__ = [
     "Gemma2ArchitectureAdapter",
     "Gemma3ArchitectureAdapter",
     "GPT2ArchitectureAdapter",
+    "GPTOSSArchitectureAdapter",
     "Gpt2LmHeadCustomArchitectureAdapter",
     "GptjArchitectureAdapter",
     "LlamaArchitectureAdapter",

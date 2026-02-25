@@ -69,6 +69,12 @@ Logits = torch.Tensor
 AxisNames = Literal["layer", "pos", "head_index", "head", "src_pos", "dest_pos"]
 
 
+def _get_n_kv_heads(model) -> int:
+    """Return the number of key/value heads (for GQA models this is less than n_heads)."""
+    n_kv = getattr(model.cfg, "n_key_value_heads", None)
+    return n_kv if n_kv is not None else model.cfg.n_heads
+
+
 # %%
 
 
@@ -101,6 +107,7 @@ def generic_activation_patch(
     index_axis_names: Optional[Sequence[AxisNames]] = None,
     index_df: Optional[pd.DataFrame] = None,
     return_index_df: Literal[False] = False,
+    head_index_range: Optional[int] = None,
 ) -> torch.Tensor:
     ...
 
@@ -118,6 +125,7 @@ def generic_activation_patch(
     index_axis_names: Optional[Sequence[AxisNames]],
     index_df: Optional[pd.DataFrame],
     return_index_df: Literal[True],
+    head_index_range: Optional[int] = None,
 ) -> Tuple[torch.Tensor, pd.DataFrame]:
     ...
 
@@ -134,6 +142,7 @@ def generic_activation_patch(
     index_axis_names: Optional[Sequence[AxisNames]] = None,
     index_df: Optional[pd.DataFrame] = None,
     return_index_df: bool = False,
+    head_index_range: Optional[int] = None,
 ) -> Union[torch.Tensor, Tuple[torch.Tensor, pd.DataFrame]]:
     """
     A generic function to do activation patching, will be specialised to specific use cases.
@@ -169,7 +178,7 @@ def generic_activation_patch(
         max_axis_range = {
             "layer": model.cfg.n_layers,
             "pos": corrupted_tokens.shape[-1],
-            "head_index": model.cfg.n_heads,
+            "head_index": head_index_range if head_index_range is not None else model.cfg.n_heads,
         }
         max_axis_range["src_pos"] = max_axis_range["pos"]
         max_axis_range["dest_pos"] = max_axis_range["pos"]
@@ -458,16 +467,11 @@ get_act_patch_attn_head_q_by_pos.__doc__ = """
         patched_output (torch.Tensor): The tensor of the patching metric for each patch. Has shape [n_layers, pos, n_heads]
     """
 
-get_act_patch_attn_head_k_by_pos = partial(
-    generic_activation_patch,
-    patch_setter=layer_pos_head_vector_patch_setter,
-    activation_name="k",
-    index_axis_names=("layer", "pos", "head"),
-)
-get_act_patch_attn_head_k_by_pos.__doc__ = """
-    Function to get activation patching results for the keys of each Attention Head (by position). Returns a tensor of shape [n_layers, pos, n_heads]
+def get_act_patch_attn_head_k_by_pos(model, corrupted_tokens, clean_cache, patching_metric):
+    """
+    Function to get activation patching results for the keys of each Attention Head (by position). Returns a tensor of shape [n_layers, pos, n_kv_heads]
 
-    See generic_activation_patch for a more detailed explanation of activation patching 
+    See generic_activation_patch for a more detailed explanation of activation patching
 
     Args:
         model: The relevant model
@@ -476,19 +480,24 @@ get_act_patch_attn_head_k_by_pos.__doc__ = """
         patching_metric: A function from the model's output logits to some metric (eg loss, logit diff, etc)
 
     Returns:
-        patched_output (torch.Tensor): The tensor of the patching metric for each patch. Has shape [n_layers, pos, n_heads]
+        patched_output (torch.Tensor): The tensor of the patching metric for each patch. Has shape [n_layers, pos, n_kv_heads]
     """
+    return generic_activation_patch(
+        model=model,
+        corrupted_tokens=corrupted_tokens,
+        clean_cache=clean_cache,
+        patching_metric=patching_metric,
+        patch_setter=layer_pos_head_vector_patch_setter,
+        activation_name="k",
+        index_axis_names=("layer", "pos", "head"),
+        head_index_range=_get_n_kv_heads(model),
+    )
 
-get_act_patch_attn_head_v_by_pos = partial(
-    generic_activation_patch,
-    patch_setter=layer_pos_head_vector_patch_setter,
-    activation_name="v",
-    index_axis_names=("layer", "pos", "head"),
-)
-get_act_patch_attn_head_v_by_pos.__doc__ = """
-    Function to get activation patching results for the values of each Attention Head (by position). Returns a tensor of shape [n_layers, pos, n_heads]
+def get_act_patch_attn_head_v_by_pos(model, corrupted_tokens, clean_cache, patching_metric):
+    """
+    Function to get activation patching results for the values of each Attention Head (by position). Returns a tensor of shape [n_layers, pos, n_kv_heads]
 
-    See generic_activation_patch for a more detailed explanation of activation patching 
+    See generic_activation_patch for a more detailed explanation of activation patching
 
     Args:
         model: The relevant model
@@ -497,8 +506,18 @@ get_act_patch_attn_head_v_by_pos.__doc__ = """
         patching_metric: A function from the model's output logits to some metric (eg loss, logit diff, etc)
 
     Returns:
-        patched_output (torch.Tensor): The tensor of the patching metric for each patch. Has shape [n_layers, pos, n_heads]
+        patched_output (torch.Tensor): The tensor of the patching metric for each patch. Has shape [n_layers, pos, n_kv_heads]
     """
+    return generic_activation_patch(
+        model=model,
+        corrupted_tokens=corrupted_tokens,
+        clean_cache=clean_cache,
+        patching_metric=patching_metric,
+        patch_setter=layer_pos_head_vector_patch_setter,
+        activation_name="v",
+        index_axis_names=("layer", "pos", "head"),
+        head_index_range=_get_n_kv_heads(model),
+    )
 # %%
 get_act_patch_attn_head_pattern_by_pos = partial(
     generic_activation_patch,
@@ -585,16 +604,11 @@ get_act_patch_attn_head_q_all_pos.__doc__ = """
         patched_output (torch.Tensor): The tensor of the patching metric for each patch. Has shape [n_layers, n_heads]
     """
 
-get_act_patch_attn_head_k_all_pos = partial(
-    generic_activation_patch,
-    patch_setter=layer_head_vector_patch_setter,
-    activation_name="k",
-    index_axis_names=("layer", "head"),
-)
-get_act_patch_attn_head_k_all_pos.__doc__ = """
-    Function to get activation patching results for the keys of each Attention Head (across all positions). Returns a tensor of shape [n_layers, n_heads]
+def get_act_patch_attn_head_k_all_pos(model, corrupted_tokens, clean_cache, patching_metric):
+    """
+    Function to get activation patching results for the keys of each Attention Head (across all positions). Returns a tensor of shape [n_layers, n_kv_heads]
 
-    See generic_activation_patch for a more detailed explanation of activation patching 
+    See generic_activation_patch for a more detailed explanation of activation patching
 
     Args:
         model: The relevant model
@@ -603,19 +617,24 @@ get_act_patch_attn_head_k_all_pos.__doc__ = """
         patching_metric: A function from the model's output logits to some metric (eg loss, logit diff, etc)
 
     Returns:
-        patched_output (torch.Tensor): The tensor of the patching metric for each patch. Has shape [n_layers, n_heads]
+        patched_output (torch.Tensor): The tensor of the patching metric for each patch. Has shape [n_layers, n_kv_heads]
     """
+    return generic_activation_patch(
+        model=model,
+        corrupted_tokens=corrupted_tokens,
+        clean_cache=clean_cache,
+        patching_metric=patching_metric,
+        patch_setter=layer_head_vector_patch_setter,
+        activation_name="k",
+        index_axis_names=("layer", "head"),
+        head_index_range=_get_n_kv_heads(model),
+    )
 
-get_act_patch_attn_head_v_all_pos = partial(
-    generic_activation_patch,
-    patch_setter=layer_head_vector_patch_setter,
-    activation_name="v",
-    index_axis_names=("layer", "head"),
-)
-get_act_patch_attn_head_v_all_pos.__doc__ = """
-    Function to get activation patching results for the values of each Attention Head (across all positions). Returns a tensor of shape [n_layers, n_heads]
+def get_act_patch_attn_head_v_all_pos(model, corrupted_tokens, clean_cache, patching_metric):
+    """
+    Function to get activation patching results for the values of each Attention Head (across all positions). Returns a tensor of shape [n_layers, n_kv_heads]
 
-    See generic_activation_patch for a more detailed explanation of activation patching 
+    See generic_activation_patch for a more detailed explanation of activation patching
 
     Args:
         model: The relevant model
@@ -624,8 +643,18 @@ get_act_patch_attn_head_v_all_pos.__doc__ = """
         patching_metric: A function from the model's output logits to some metric (eg loss, logit diff, etc)
 
     Returns:
-        patched_output (torch.Tensor): The tensor of the patching metric for each patch. Has shape [n_layers, n_heads]
+        patched_output (torch.Tensor): The tensor of the patching metric for each patch. Has shape [n_layers, n_kv_heads]
     """
+    return generic_activation_patch(
+        model=model,
+        corrupted_tokens=corrupted_tokens,
+        clean_cache=clean_cache,
+        patching_metric=patching_metric,
+        patch_setter=layer_head_vector_patch_setter,
+        activation_name="v",
+        index_axis_names=("layer", "head"),
+        head_index_range=_get_n_kv_heads(model),
+    )
 
 get_act_patch_attn_head_pattern_all_pos = partial(
     generic_activation_patch,
@@ -651,10 +680,24 @@ get_act_patch_attn_head_pattern_all_pos.__doc__ = """
 # %%
 
 
+def _expand_kv_to_n_heads(result: torch.Tensor, model) -> torch.Tensor:
+    """Expand KV patching results from [... n_kv_heads] to [... n_heads] via repeat_interleave.
+
+    For standard MHA models (n_kv_heads == n_heads), this is a no-op.
+    """
+    n_kv_heads = _get_n_kv_heads(model)
+    if n_kv_heads == model.cfg.n_heads:
+        return result
+    repeats = model.cfg.n_heads // n_kv_heads
+    return result.repeat_interleave(repeats, dim=-1)
+
+
 def get_act_patch_attn_head_all_pos_every(
     model, corrupted_tokens, clean_cache, metric
 ) -> Float[torch.Tensor, "patch_type layer head"]:
     """Helper function to get activation patching results for every head (across all positions) for every act type (output, query, key, value, pattern). Wrapper around each's patching function, returns a stacked tensor of shape [5, n_layers, n_heads]
+
+    For GQA models, K/V results (which have n_kv_heads) are expanded to n_heads via repeat_interleave before stacking.
 
     Args:
         model: The relevant model
@@ -673,10 +716,14 @@ def get_act_patch_attn_head_all_pos_every(
         get_act_patch_attn_head_q_all_pos(model, corrupted_tokens, clean_cache, metric)
     )
     act_patch_results.append(
-        get_act_patch_attn_head_k_all_pos(model, corrupted_tokens, clean_cache, metric)
+        _expand_kv_to_n_heads(
+            get_act_patch_attn_head_k_all_pos(model, corrupted_tokens, clean_cache, metric), model
+        )
     )
     act_patch_results.append(
-        get_act_patch_attn_head_v_all_pos(model, corrupted_tokens, clean_cache, metric)
+        _expand_kv_to_n_heads(
+            get_act_patch_attn_head_v_all_pos(model, corrupted_tokens, clean_cache, metric), model
+        )
     )
     act_patch_results.append(
         get_act_patch_attn_head_pattern_all_pos(model, corrupted_tokens, clean_cache, metric)
@@ -688,6 +735,8 @@ def get_act_patch_attn_head_by_pos_every(
     model, corrupted_tokens, clean_cache, metric
 ) -> Float[torch.Tensor, "patch_type layer pos head"]:
     """Helper function to get activation patching results for every head (by position) for every act type (output, query, key, value, pattern). Wrapper around each's patching function, returns a stacked tensor of shape [5, n_layers, pos, n_heads]
+
+    For GQA models, K/V results (which have n_kv_heads) are expanded to n_heads via repeat_interleave before stacking.
 
     Args:
         model: The relevant model
@@ -706,10 +755,14 @@ def get_act_patch_attn_head_by_pos_every(
         get_act_patch_attn_head_q_by_pos(model, corrupted_tokens, clean_cache, metric)
     )
     act_patch_results.append(
-        get_act_patch_attn_head_k_by_pos(model, corrupted_tokens, clean_cache, metric)
+        _expand_kv_to_n_heads(
+            get_act_patch_attn_head_k_by_pos(model, corrupted_tokens, clean_cache, metric), model
+        )
     )
     act_patch_results.append(
-        get_act_patch_attn_head_v_by_pos(model, corrupted_tokens, clean_cache, metric)
+        _expand_kv_to_n_heads(
+            get_act_patch_attn_head_v_by_pos(model, corrupted_tokens, clean_cache, metric), model
+        )
     )
 
     # Reshape pattern to be compatible with the rest of the results
